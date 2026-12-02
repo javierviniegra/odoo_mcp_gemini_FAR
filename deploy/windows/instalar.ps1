@@ -64,7 +64,10 @@ if (Test-Path $EnvFile) {
     Copy-Item (Join-Path $OldDir ".env") $EnvFile
     Write-Host "   .env copied from $OldDir (same secrets: nothing changes in Gemini)."
 } else {
-    if (-not ($OdooUrl -and $OdooDb -and $PublicUrl)) { throw "No .env found: pass -OdooUrl, -OdooDb and -PublicUrl" }
+    if (-not ($OdooUrl -and $OdooDb -and $PublicUrl)) {
+        throw ("No .env here and none in $OldDir. If the first install is in another folder, run again with " +
+            "-OldDir <that folder>; on a brand-new server pass -OdooUrl, -OdooDb and -PublicUrl.")
+    }
     $ClientSecret = & $Py -c "import secrets;print(secrets.token_urlsafe(32))"
     $TokenSecret = & $Py -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"
     @(
