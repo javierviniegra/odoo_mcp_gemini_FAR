@@ -15,6 +15,7 @@ import os
 import secrets
 import threading
 import time
+from datetime import date, timedelta
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -73,6 +74,110 @@ def reset_db():
 
 WRITES: list = []
 
+# ---- fake ledger for the accounting tools (Odoo 18 account types)
+ACCOUNTS = {
+    1: ("105.01", "Clientes", "asset_receivable"), 2: ("102.01", "Bancos", "asset_cash"),
+    3: ("401.01", "Ventas", "income"), 4: ("601.01", "Gastos generales", "expense"),
+    5: ("201.01", "Proveedores", "liability_payable"), 6: ("301.01", "Capital social", "equity"),
+}
+PARTNERS = {50: "ACME", 51: "Proveedor Uno"}
+
+
+def _ledger():
+    today = date.today()
+    rows = [  # date, account, debit, credit, partner, maturity, residual, reconciled, state, move
+        ("2025-06-01", 2, 1000, 0, None, None, 0, False, "posted", "MISC/1"),
+        ("2025-06-01", 6, 0, 1000, None, None, 0, False, "posted", "MISC/1"),
+        ("2025-07-01", 1, 500, 0, 50, "2025-07-31", 0, True, "posted", "INV/1"),
+        ("2025-07-01", 3, 0, 500, 50, None, 0, False, "posted", "INV/1"),
+        ("2025-07-10", 2, 500, 0, 50, None, 0, False, "posted", "BNK/1"),
+        ("2025-07-10", 1, 0, 500, 50, None, 0, True, "posted", "BNK/1"),
+        ("2026-01-15", 1, 300, 0, 50, (today - timedelta(days=45)).isoformat(), 300, False, "posted", "INV/2"),
+        ("2026-01-15", 3, 0, 300, 50, None, 0, False, "posted", "INV/2"),
+        ("2026-02-01", 4, 120, 0, 51, None, 0, False, "posted", "BILL/1"),
+        ("2026-02-01", 5, 0, 120, 51, (today + timedelta(days=10)).isoformat(), -120, False, "posted", "BILL/1"),
+        ("2026-03-01", 4, 50, 0, None, None, 0, False, "draft", "MISC/2"),
+        ("2026-03-01", 2, 0, 50, None, None, 0, False, "draft", "MISC/2"),
+    ]
+    out = []
+    for n, (d, a, de, cr, p, mat, res, rec, st, mv) in enumerate(rows, 1):
+        out.append({"id": n, "date": d, "account_id": a, "account_id.account_type": ACCOUNTS[a][2],
+                    "debit": de, "credit": cr, "balance": de - cr, "partner_id": p, "date_maturity": mat or False,
+                    "amount_residual": res, "reconciled": rec, "parent_state": st, "move_name": mv,
+                    "company_id": "Fonda Demo", "name": mv})
+    return out
+
+
+LEDGER = _ledger()
+
+
+def _leaf(row, leaf):
+    f, op, v = leaf
+    x = row.get(f, False)
+    if f == "partner_id" and op == "ilike":
+        return x is not None and x in PARTNERS and v.lower() in PARTNERS[x].lower()
+    if op == "ilike":
+        return str(v).lower() in str(x).lower()
+    if op == "in":
+        return x in v
+    if op == "=":
+        return x == v
+    if op == "!=":
+        return x != v
+    if x is False or x is None:
+        return False
+    return {"<": x < v, "<=": x <= v, ">": x > v, ">=": x >= v}[op]
+
+
+def _match(row, domain):
+    """Evaluate an Odoo domain (prefix notation, & by default, | supported)."""
+    def ev(i):
+        tok = domain[i]
+        if tok == "|":
+            a, j = ev(i + 1)
+            b, k = ev(j)
+            return a or b, k
+        if tok == "&":
+            a, j = ev(i + 1)
+            b, k = ev(j)
+            return a and b, k
+        return _leaf(row, tok), i + 1
+    i, ok = 0, True
+    while i < len(domain):
+        r, i = ev(i)
+        ok = ok and r
+    return ok
+
+
+def _rel(field, v):
+    if v in (None, False):
+        return False
+    if field == "account_id":
+        return [v, f"{ACCOUNTS[v][0]} {ACCOUNTS[v][1]}"]
+    if field == "partner_id":
+        return [v, PARTNERS[v]]
+    return v
+
+
+def fake_ledger(method, args, kwargs):
+    rows = [r for r in LEDGER if _match(r, args[0])]
+    if method == "search_count":
+        return len(rows)
+    if method == "search_read":
+        rows.sort(key=lambda r: (r["date"], r["move_name"], r["id"]))
+        return [{"id": r["id"], **{f: _rel(f, r.get(f, False)) for f in kwargs["fields"]}} for r in rows[: kwargs.get("limit")]]
+    if method == "read_group":
+        sums = [f.split(":")[0] for f in args[1]]
+        (group,) = args[2]
+        groups: dict = {}
+        for r in rows:
+            g = groups.setdefault(r[group], {group: _rel(group, r[group]), "__count": 0, **{f: 0 for f in sums}})
+            g["__count"] += 1
+            for f in sums:
+                g[f] += r[f]
+        return list(groups.values())
+    raise AssertionError(method)
+
 
 def _out(model, rid, fields):
     rec = DB[model][rid]
@@ -104,6 +209,10 @@ def _apply(model, rid, vals):
 
 
 def odoo_call(model, method, args, kwargs):
+    if model == "account.move.line" and method in ("read_group", "search_read", "search_count"):
+        return fake_ledger(method, args, kwargs)
+    if model == "account.account" and method == "search_read":
+        return [{"id": i, "code": c, "name": n, "account_type": t} for i, (c, n, t) in ACCOUNTS.items()]
     if method == "fields_get":
         wanted = args[0] if args else None
         meta = FIELDS.get(model, {})
@@ -254,6 +363,48 @@ async def main():
             r = await s.call_tool("actualizar_registro", {"modelo": "account.move", "registro_id": 1, "valores": '{"ref": "x"}'})
             assert r.isError and "cannot be modified" in r.content[0].text
             print("8. actualizar_registro: valida campos, bloquea protegidos/solo lectura/one2many/modelos no permitidos  [OK]")
+
+            async def call(tool, args):
+                r = await s.call_tool(tool, args)
+                assert not r.isError, (tool, r.content[0].text)
+                return r.structuredContent.get("result", r.structuredContent) if r.structuredContent else json.loads(r.content[0].text)
+
+            b = await call("balanza_comprobacion", {"desde": "2026-02-01", "hasta": "2026-12-31"})
+            rows = {f["codigo"] or f["cuenta"]: f for f in b["cuentas"]}
+            assert rows["102.01"]["saldo_inicial"] == 1500 and rows["102.01"]["saldo_final"] == 1500, rows
+            assert rows["401.01"]["saldo_inicial"] == -300, rows  # P&L restarts on 1 January
+            assert rows["Resultados de ejercicios anteriores (no distribuidos)"]["saldo_inicial"] == -500, rows
+            assert rows["601.01"]["cargos"] == 120 and rows["201.01"]["abonos"] == 120, rows
+            assert b["totales"]["saldo_inicial"] == 0 and b["totales"]["saldo_final"] == 0, b["totales"]
+            b2 = await call("balanza_comprobacion", {"desde": "2026-01-01", "hasta": "2026-12-31",
+                                                     "incluir_borradores": True, "cuenta": "6"})
+            assert [f["codigo"] for f in b2["cuentas"]] == ["601.01"] and b2["cuentas"][0]["cargos"] == 170, b2
+            r = await s.call_tool("balanza_comprobacion", {"desde": "01/01/2026", "hasta": "2026-12-31"})
+            assert r.isError and "AAAA-MM-DD" in r.content[0].text
+            print("9. balanza_comprobacion: saldos iniciales, reinicio de resultados, cuadra en cero, borradores  [OK]")
+
+            a = await call("auxiliar_cuenta", {"cuenta": "105", "desde": "2026-01-01", "hasta": "2026-12-31"})
+            assert a["saldo_inicial"] == 0 and a["saldo_final"] == 300 and len(a["movimientos"]) == 1, a
+            assert a["movimientos"][0]["tercero"] == "ACME" and a["movimientos"][0]["saldo"] == 300, a
+            a = await call("auxiliar_cuenta", {"cuenta": "bancos", "desde": "2025-07-01", "hasta": "2025-12-31"})
+            assert a["saldo_inicial"] == 1000 and a["saldo_final"] == 1500, a
+            er = await call("estado_resultados", {"desde": "2026-01-01", "hasta": "2026-12-31"})
+            assert er["total_ingresos"] == 300 and er["total_costos_y_gastos"] == 120 and er["utilidad_neta"] == 180, er
+            bg = await call("balance_general", {"fecha": "2026-12-31"})
+            assert bg["total_activo"] == 1800 and bg["total_pasivo"] == 120 and bg["total_capital"] == 1680, bg
+            assert bg["diferencia"] == 0, bg
+            ag = await call("antiguedad_saldos", {"tipo": "cobrar"})
+            assert ag["terceros"][0]["tercero"] == "ACME" and ag["terceros"][0]["31_60"] == 300, ag
+            ag = await call("antiguedad_saldos", {"tipo": "pagar"})
+            assert ag["totales"]["por_vencer"] == 120 and ag["totales"]["total"] == 120, ag
+            g = await call("agrupar_registros", {"modelo": "account.move.line", "agrupar_por": ["account_id"],
+                                                 "sumar": ["balance"], "dominio": '[["parent_state","=","posted"]]'})
+            assert {tuple(x["account_id"]): x["balance"] for x in g}[(2, "102.01 Bancos")] == 1500, g
+            for modelo in ("account.account", "account.journal", "account.analytic.line", "account.payment",
+                           "account.partial.reconcile", "account.tax"):
+                r = await s.call_tool("contar_registros", {"modelo": modelo})
+                assert not r.isError, (modelo, r.content[0].text)
+            print("10. auxiliar, estado de resultados, balance general, antigüedad, agrupar y modelos contables  [OK]")
     print("\nTODO OK")
 
 

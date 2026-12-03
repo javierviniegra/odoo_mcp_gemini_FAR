@@ -27,6 +27,12 @@ Names and descriptions are in Spanish on purpose: they are what Gemini reads and
 | `buscar_tareas` | read | Project tasks by name, project, assignee, stage; overdue only |
 | `listar_etapas` | read | Stages available in a project (before moving a task) |
 | `buscar_registros` / `contar_registros` / `describir_modelo` | read | Generic search, count and field list on the allowed models |
+| `agrupar_registros` | read | Totals grouped by any field or by month/year (Odoo `read_group`, like a pivot table) |
+| `balanza_comprobacion` | read | Trial balance: opening balance, debits, credits, closing balance per account |
+| `auxiliar_cuenta` | read | General ledger of an account (or code prefix) with running balance |
+| `estado_resultados` / `balance_general` | read | Profit and loss for a period / balance sheet at a date |
+| `antiguedad_saldos` | read | Receivables or payables aging by partner (not due, 1-30, 31-60, 61-90, 90+) |
+| `ver_asiento` | read | One journal entry or invoice with all its journal items |
 | `modificar_tarea` | write | Change a task's stage, deadline, assignees, priority, tags or name |
 | `actualizar_registro` | write | Change any field of a record in the writable models (validated) |
 | `crear_oportunidad` | write | Create a CRM opportunity |
@@ -35,7 +41,7 @@ Names and descriptions are in Spanish on purpose: they are what Gemini reads and
 ### How writes are kept safe
 
 1. **Odoo's own permissions** – every call runs with the OAuth user's credentials, so access rights and record rules apply.
-2. **Writable models** – only `ODOO_WRITE_MODELS` (default `project.task`, `crm.lead`, `res.partner`).
+2. **Writable models** – only `ODOO_WRITE_MODELS` (default `project.task`, `crm.lead`, `res.partner`). Accounting is **read only**: its models are readable (entries, journal items, chart of accounts, journals, taxes, payments, reconciliations, bank statements, analytic, assets, budgets, currencies, CFDI documents) but never writable.
 3. **Field validation before sending anything** (`odoo_mcp/writes.py`, using Odoo's `fields_get`): unknown, read-only and protected fields (`ODOO_BLOCKED_FIELDS`: company, archiving, followers, audit fields…) are refused; one2many and binary fields are refused; relations are resolved by name and must match exactly one record (a task's stage is looked up **inside the task's own project**); selection values and dates are checked.
 4. **Audit** – each write returns the previous and new value of every field, logs `WRITE uid=… model=… id=… fields=…` in `logs/server.log`, and tracked fields also appear in the record's chatter.
 5. **Confirmation** – the tool descriptions tell Gemini to confirm with the user before writing; Gemini also sees the MCP `readOnlyHint=false` annotation.
@@ -46,6 +52,7 @@ Names and descriptions are in Spanish on purpose: they are what Gemini reads and
 ```
 odoo_mcp/server.py        FastMCP app: tools, OAuth routes, /healthz (reports the git commit)
 odoo_mcp/writes.py        validation and audited writes
+odoo_mcp/accounting.py    read-only accounting reports (trial balance, ledger, P&L, balance sheet, aging)
 odoo_mcp/oauth.py         /authorize, /token, metadata, Fernet-encrypted codes and tokens
 odoo_mcp/odoo_client.py   Odoo JSON-RPC client
 odoo_mcp/config.py        settings from environment / .env

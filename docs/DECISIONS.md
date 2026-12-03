@@ -2,6 +2,13 @@
 
 Newest first.
 
+## 2026-12-03 — Read the whole accounting
+
+- **Accounting models readable, never writable.** About 35 accounting models (entries, journal items, accounts, journals, taxes, payments, reconciliations, bank statements, analytic, assets, budgets, currencies, CFDI) join the read allow-list. They are added on top of `ODOO_ALLOWED_MODELS`, so a server whose `.env` overrides that list still gets them; `ENABLE_ACCOUNTING=false` turns them off. `ODOO_WRITE_MODELS` is unchanged.
+- **Reports computed from `read_group`, not Odoo's report engine** (`account.report`). `read_group` over `account.move.line` is fast, available over JSON-RPC to any user with read rights, and returns plain numbers Gemini can use; the report engine needs the web client's options and returns HTML-oriented lines. Trade-off: our statements group by Odoo's account type, not by the company's custom report layout.
+- **Same rules as Odoo's trial balance:** posted only by default, balance-sheet accounts carry full history, P&L accounts restart at the fiscal year start (from the company's `fiscalyear_last_month/day`), earlier years' result shown on one line so the balance still adds up to zero.
+- **Aging uses today's open amounts** (`amount_residual`, `date_maturity`); an aging *as of a past date* would need reconciliation history and is left to Odoo's own report.
+
 ## 2026-12-02 — Write tools, GitHub and daily self-update
 
 - **Write tools.** Gemini asked for a way to change stages, deadlines and native fields. Added `modificar_tarea` (task-shaped, the common case) and `actualizar_registro` (generic, any field of a writable model), plus `buscar_tareas` and `listar_etapas` so Gemini can find the task and the valid stage first.

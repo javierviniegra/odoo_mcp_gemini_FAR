@@ -16,6 +16,35 @@ All tools run with the Odoo user who authorized the connector. Dates are `YYYY-M
 | `buscar_registros` | `modelo`, `dominio` (JSON), `campos` (list), `limite`, `orden` | Allowed models only (`ODOO_ALLOWED_MODELS` + write models) |
 | `contar_registros` | `modelo`, `dominio` | |
 | `describir_modelo` | `modelo` | Technical name, label, type and relation of every field |
+| `agrupar_registros` | `modelo`, `agrupar_por` (list), `sumar` (list), `dominio`, `orden`, `limite`=200 | Odoo `read_group`, one row per group with sums and `__count`. Group by date with `date:month` / `date:year`. |
+
+## Accounting (read only)
+
+Every accounting tool only reads, with the user's own Odoo permissions. Amounts are in the company currency; balance = debit − credit (positive = debit). Only **posted** entries count unless `incluir_borradores=true`. `compania` filters by company name (part of it); empty = every company the user can see, so give it when the group has several companies.
+
+| Tool | Parameters | Notes |
+|---|---|---|
+| `balanza_comprobacion` | `desde`, `hasta`, `cuenta`, `compania`, `incluir_borradores`, `solo_con_saldo`=true | Per account: `saldo_inicial`, `cargos`, `abonos`, `saldo_final`, plus totals (they add up to 0 when the books balance). `cuenta` = code prefix (`"1"`, `"105"`) or part of the name. Like Odoo's own trial balance, income/expense accounts restart at the start of the fiscal year (read from the company's fiscal year end) and earlier years' result appears as one line *Resultados de ejercicios anteriores*. |
+| `auxiliar_cuenta` | `cuenta`, `desde`, `hasta`, `tercero`, `compania`, `incluir_borradores`, `limite`=200 (max 1000) | Opening balance, each journal item with running balance, closing balance. Totals are complete even when the list is cut. |
+| `estado_resultados` | `desde`, `hasta`, `compania`, `incluir_borradores` | Income, cost of sales, expenses, depreciation; gross and net profit; detail per account. |
+| `balance_general` | `fecha`, `compania`, `incluir_borradores` | Assets, liabilities, equity per group and account, current-year and prior-years result; `diferencia` should be 0. |
+| `antiguedad_saldos` | `tipo` (`cobrar`/`pagar`), `tercero`, `compania`, `limite`=50 | Current open amount per partner by days past due (by `date_maturity`, as of today). |
+| `ver_asiento` | `asiento` (id or number, e.g. `INV/2026/00012`) | Header plus every journal item (account, partner, debit, credit, taxes, analytic distribution, matching number). |
+
+Readable accounting models (added to the read allow-list automatically; `ENABLE_ACCOUNTING=false` removes them, `ODOO_ACCOUNTING_MODELS` replaces the list, `ODOO_EXTRA_READ_MODELS` adds more):
+`account.move`, `account.move.line`, `account.account`, `account.account.tag`, `account.group`, `account.journal`, `account.tax`, `account.tax.group`, `account.tax.repartition.line`, `account.fiscal.position`, `account.payment`, `account.payment.term`, `account.payment.method.line`, `account.batch.payment`, `account.partial.reconcile`, `account.full.reconcile`, `account.reconcile.model`, `account.bank.statement`, `account.bank.statement.line`, `account.analytic.account`, `account.analytic.line`, `account.analytic.plan`, `account.analytic.distribution.model`, `account.asset`, `account.report`, `account.report.line`, `account.fiscal.year`, `account.cash.rounding`, `account.incoterms`, `budget.analytic`, `budget.line`, `res.currency`, `res.currency.rate`, `res.company`, `res.partner.bank`, `res.bank`, `l10n_mx_edi.document`. A model that is not installed just returns an Odoo error.
+
+Useful generic queries:
+
+| Question | Call |
+|---|---|
+| Journal items of an account in a month | `buscar_registros` `account.move.line`, `[["account_id.code","=like","601%"],["date",">=","2026-11-01"],["date","<=","2026-11-30"],["parent_state","=","posted"]]` |
+| Expenses per analytic account | `agrupar_registros` `account.analytic.line`, `agrupar_por=["account_id"]`, `sumar=["amount"]` |
+| Monthly movement of an account | `agrupar_registros` `account.move.line`, `agrupar_por=["date:month"]`, `sumar=["debit","credit","balance"]` |
+| Payments received by journal | `agrupar_registros` `account.payment`, `[["payment_type","=","inbound"],["state","!=","draft"]]`, `agrupar_por=["journal_id"]`, `sumar=["amount"]` |
+| What reconciles an invoice | `ver_asiento` (look at `matching_number`), or `buscar_registros` `account.partial.reconcile` |
+
+**Odoo permissions.** The tools see exactly what the connected Odoo user sees. To read the whole accounting the user needs at least *Accounting: Read-only / Auditor* (Settings → Users → the user → Accounting), and access to every company to be queried. With only *Invoicing* rights, journal items, accounts and reports outside invoices may be refused by Odoo.
 
 ## Write
 

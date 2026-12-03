@@ -29,6 +29,7 @@ from mcp.types import ToolAnnotations
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from . import accounting as acc
 from .config import PROJECT_DIR, load_settings
 from .oauth import SCOPES, OAuthServer
 from .odoo_client import OdooClient, OdooError
@@ -67,6 +68,9 @@ mcp = FastMCP(
         '[["state","=","sale"],["amount_total",">",1000]]. '
         "Antes de crear o modificar registros confirma los datos con el usuario. "
         "Para cambiar tareas de proyecto usa modificar_tarea; para otros cambios, actualizar_registro. "
+        "La contabilidad es de solo lectura: para balanza, auxiliares, estado de resultados, balance general "
+        "y antigüedad de saldos usa las herramientas contables; para otros totales usa agrupar_registros "
+        "sobre account.move.line (apuntes), account.analytic.line (analítica), account.payment, etc. "
         "Fechas en formato AAAA-MM-DD."
     ),
     host=os.environ.get("HOST", "127.0.0.1"),
@@ -228,6 +232,117 @@ async def describir_modelo(modelo: str) -> dict:
     _check_model(modelo)
     fields = await _kw(modelo, "fields_get", [], {"attributes": ["string", "type", "relation"]})
     return {k: v for k, v in fields.items() if not k.startswith("__")}
+
+
+@mcp.tool(annotations=RO)
+async def agrupar_registros(
+    modelo: str, agrupar_por: list[str], sumar: list[str] | None = None, dominio: str = "[]",
+    orden: str = "", limite: int = 200,
+) -> list[dict]:
+    """Totales agrupados (como una tabla dinámica de Odoo) sobre un modelo permitido.
+    agrupar_por: campos para agrupar, p. ej. ["account_id"], ["partner_id","journal_id"],
+      o por fecha con ["date:month"] / ["date:year"] / ["date:day"].
+    sumar: campos numéricos a sumar, p. ej. ["debit","credit","balance"]; también "campo:avg", "campo:max".
+    dominio: filtro JSON de Odoo, p. ej. [["parent_state","=","posted"],["date",">=","2026-01-01"]].
+    Devuelve una fila por grupo con los totales y __count (número de registros).
+    Ejemplos: gasto por cuenta analítica -> modelo account.analytic.line, agrupar_por ["account_id"],
+    sumar ["amount"]; ventas por mes -> account.move.line con dominio de cuentas de ingreso y ["date:month"]."""
+    _check_model(modelo)
+    if not agrupar_por:
+        raise ValueError("Indica al menos un campo en agrupar_por")
+    fields = [f if ":" in f else f"{f}:sum" for f in (sumar or [])]
+    kwargs: dict = {"lazy": False, "limit": _limit(limite, 2000)}
+    if orden:
+        kwargs["orderby"] = orden
+    rows = await _kw(modelo, "read_group", [_parse_domain(dominio), fields, list(agrupar_por)], kwargs)
+    return [{k: v for k, v in r.items() if k != "__domain"} for r in rows]
+
+
+# ------------------------------------------------------------ contabilidad (solo lectura)
+async def _acc(fn, *args, **kwargs):
+    try:
+        return await fn(_kw, *args, **kwargs)
+    except acc.AccountingError as e:
+        raise ValueError(str(e)) from e
+
+
+@mcp.tool(annotations=RO)
+async def balanza_comprobacion(
+    desde: str, hasta: str, cuenta: str = "", compania: str = "", incluir_borradores: bool = False,
+    solo_con_saldo: bool = True,
+) -> dict:
+    """Balanza de comprobación: por cuenta contable, saldo inicial, cargos, abonos y saldo final del periodo.
+    desde/hasta AAAA-MM-DD. cuenta: prefijo de código (p. ej. "1" activo, "105" clientes, "601") o parte
+    del nombre; vacío = todas. compania: nombre (o parte) de la compañía; vacío = todas las que el usuario
+    puede ver. Solo asientos publicados salvo incluir_borradores=true. Las cuentas de resultados reinician
+    al inicio del ejercicio fiscal, igual que en Odoo."""
+    return await _acc(acc.balanza, await _uid(), desde, hasta, cuenta, compania, incluir_borradores, solo_con_saldo)
+
+
+@mcp.tool(annotations=RO)
+async def auxiliar_cuenta(
+    cuenta: str, desde: str, hasta: str, tercero: str = "", compania: str = "",
+    incluir_borradores: bool = False, limite: int = 200,
+) -> dict:
+    """Auxiliar (libro mayor) de una cuenta o grupo de cuentas: saldo inicial, cada movimiento
+    (fecha, asiento, diario, tercero, concepto, cargo, abono, saldo acumulado) y saldo final.
+    cuenta: código, prefijo de código o parte del nombre. tercero: filtra por cliente/proveedor.
+    limite: movimientos a devolver (máx. 1000)."""
+    return await _acc(acc.auxiliar, await _uid(), cuenta, desde, hasta, tercero, compania, incluir_borradores,
+                      limite)
+
+
+@mcp.tool(annotations=RO)
+async def estado_resultados(desde: str, hasta: str, compania: str = "", incluir_borradores: bool = False) -> dict:
+    """Estado de resultados (pérdidas y ganancias) del periodo: ingresos, costo de ventas, gastos,
+    depreciación, utilidad bruta y neta, con el detalle por cuenta. Fechas AAAA-MM-DD."""
+    return await _acc(acc.estado_resultados, desde, hasta, compania, incluir_borradores)
+
+
+@mcp.tool(annotations=RO)
+async def balance_general(fecha: str, compania: str = "", incluir_borradores: bool = False) -> dict:
+    """Balance general (estado de situación financiera) a una fecha AAAA-MM-DD: activo, pasivo y capital
+    por grupo y cuenta, incluido el resultado del ejercicio y de ejercicios anteriores no distribuidos."""
+    return await _acc(acc.balance_general, await _uid(), fecha, compania, incluir_borradores)
+
+
+@mcp.tool(annotations=RO)
+async def antiguedad_saldos(tipo: str = "cobrar", tercero: str = "", compania: str = "", limite: int = 50) -> dict:
+    """Antigüedad de saldos de clientes (tipo="cobrar") o proveedores (tipo="pagar"): saldo pendiente
+    por tercero en tramos por vencer, 1-30, 31-60, 61-90 y más de 90 días vencido, ordenado de mayor a menor."""
+    return await _acc(acc.antiguedad, tipo, tercero, compania, limite)
+
+
+@mcp.tool(annotations=RO)
+async def ver_asiento(asiento: str) -> dict:
+    """Detalle de un asiento contable o factura: encabezado y todos sus apuntes (cuenta, tercero, concepto,
+    cargo, abono, impuestos, analítica). asiento: id numérico o número/nombre (p. ej. "INV/2026/00012",
+    "MISC/2026/11/0003")."""
+    text = str(asiento).strip()
+    head_fields = ["name", "ref", "date", "journal_id", "move_type", "state", "partner_id", "amount_total",
+                   "amount_residual", "currency_id", "payment_state", "invoice_date", "invoice_date_due",
+                   "company_id", "narration"]
+    if text.isdigit():
+        moves = await _kw("account.move", "read", [[int(text)]], {"fields": head_fields})
+    else:
+        moves = await _kw("account.move", "search_read", [[("name", "=", text)]], {"fields": head_fields, "limit": 2})
+        if not moves:
+            moves = await _kw("account.move", "search_read", [["|", ("name", "ilike", text), ("ref", "ilike", text)]],
+                              {"fields": head_fields, "limit": 6})
+    if not moves:
+        raise ValueError(f"No encontré el asiento '{text}' o no tienes acceso")
+    if len(moves) > 1:
+        options = "; ".join(f"{m['name']} (id {m['id']}, {m['date']})" for m in moves)
+        raise ValueError(f"Varios asientos coinciden con '{text}': {options}. Indica el id.")
+    move = moves[0]
+    move["apuntes"] = await _kw("account.move.line", "search_read", [[("move_id", "=", move["id"])]], {
+        "fields": ["account_id", "partner_id", "name", "debit", "credit", "balance", "amount_currency",
+                   "currency_id", "tax_ids", "tax_line_id", "analytic_distribution", "date_maturity",
+                   "reconciled", "matching_number"],
+        "order": "id asc",
+    })
+    move["url"] = f"{settings.odoo_url}/odoo/action-account.action_move_journal_line/{move['id']}"
+    return move
 
 
 async def _uid() -> int:

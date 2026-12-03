@@ -40,6 +40,19 @@ DEFAULT_READ_MODELS = (
     "product.product,product.template,stock.quant,project.project,project.task,"
     "project.task.type,project.tags,hr.employee,purchase.order,res.users,mail.activity"
 )
+# Accounting, read only (writes are still limited to ODOO_WRITE_MODELS). Models
+# that are not installed simply return an Odoo error when queried.
+ACCOUNTING_MODELS = (
+    "account.move,account.move.line,account.account,account.account.tag,account.group,account.journal,"
+    "account.tax,account.tax.group,account.tax.repartition.line,account.fiscal.position,"
+    "account.payment,account.payment.term,account.payment.method.line,account.batch.payment,"
+    "account.partial.reconcile,account.full.reconcile,account.reconcile.model,"
+    "account.bank.statement,account.bank.statement.line,account.analytic.account,account.analytic.line,"
+    "account.analytic.plan,account.analytic.distribution.model,account.asset,account.report,"
+    "account.report.line,account.fiscal.year,account.cash.rounding,account.incoterms,"
+    "budget.analytic,budget.line,res.currency,res.currency.rate,res.company,res.partner.bank,res.bank,"
+    "l10n_mx_edi.document"
+)
 DEFAULT_WRITE_MODELS = "project.task,crm.lead,res.partner"
 # Never writable through the generic update tool, whatever the model.
 DEFAULT_BLOCKED_FIELDS = (
@@ -69,6 +82,9 @@ class Settings:
 def load_settings() -> Settings:
     _load_dotenv()
     allowed = _list("ODOO_ALLOWED_MODELS", DEFAULT_READ_MODELS)
+    if os.environ.get("ENABLE_ACCOUNTING", "true").lower() != "false":
+        allowed += _list("ODOO_ACCOUNTING_MODELS", ACCOUNTING_MODELS)
+    allowed += _list("ODOO_EXTRA_READ_MODELS", "")
     write = _list("ODOO_WRITE_MODELS", DEFAULT_WRITE_MODELS)
     return Settings(
         odoo_url=_req("ODOO_URL").rstrip("/"),
