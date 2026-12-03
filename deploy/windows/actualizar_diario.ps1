@@ -50,14 +50,19 @@ function Ejecutar([string]$cmd) {
     cmd.exe /c "$cmd >> $Detalle 2>&1"
     return $LASTEXITCODE
 }
-function Git([string]$gitArgs) { return Ejecutar "git -c safe.directory=$SafeDir $gitArgs" }
+# Named GitRun, not Git: PowerShell function names are case-insensitive, so a
+# function called Git would also replace every plain "git" command below.
+function GitRun([string]$gitArgs) { return Ejecutar "git -c safe.directory=$SafeDir $gitArgs" }
 
 if ($ProjectDir -match " ") { Escribir "FAILED: the project folder must not contain spaces"; exit 1 }
 $env:PYTHONIOENCODING = "utf-8"
 Set-Location $ProjectDir
-if ((Git "fetch origin main") -ne 0) { Escribir "FAILED: git fetch (see $Detalle)"; exit 1 }
-$Local = (git -c "safe.directory=$SafeDir" rev-parse HEAD).Trim()
-$Remoto = (git -c "safe.directory=$SafeDir" rev-parse origin/main).Trim()
+if ((GitRun "fetch origin main") -ne 0) { Escribir "FAILED: git fetch (see $Detalle)"; exit 1 }
+$Local = "$(git.exe -c "safe.directory=$SafeDir" rev-parse HEAD)".Trim()
+$Remoto = "$(git.exe -c "safe.directory=$SafeDir" rev-parse origin/main)".Trim()
+if ($Local -notmatch '^[0-9a-f]{40}$' -or $Remoto -notmatch '^[0-9a-f]{40}$') {
+    Escribir "FAILED: could not read the local or remote commit (git rev-parse)"; exit 1
+}
 if ($Local -eq $Remoto) {
     Escribir ("No changes ({0})" -f $Local.Substring(0, 7))
     Remove-Item $Detalle -ErrorAction SilentlyContinue
@@ -70,7 +75,7 @@ if (-not $Forzar -and (Test-Path $FallidoFile) -and ((Get-Content $FallidoFile -
 
 Escribir ("Updating {0} -> {1}" -f $Local.Substring(0, 7), $Remoto.Substring(0, 7))
 $Error1 = $null
-if ((Git "reset --hard origin/main") -ne 0) { $Error1 = "git reset" }
+if ((GitRun "reset --hard origin/main") -ne 0) { $Error1 = "git reset" }
 elseif ((Ejecutar "$Py -m pip install --disable-pip-version-check -q -r requirements.txt") -ne 0) { $Error1 = "pip install" }
 else {
     Ejecutar "$Py -m tests.test_flow" | Out-Null
@@ -85,7 +90,7 @@ if (-not $Error1) {
 
 if ($Error1) {
     Escribir ("FAILED at {0}: {1}. Rolling back to {2} (see {3})" -f $Remoto.Substring(0, 7), $Error1, $Local.Substring(0, 7), $Detalle)
-    Git "reset --hard $Local" | Out-Null
+    GitRun "reset --hard $Local" | Out-Null
     Ejecutar "$Py -m pip install --disable-pip-version-check -q -r requirements.txt" | Out-Null
     if ((Ejecutar "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Reiniciar") -eq 0) { Escribir ("Rolled back, running {0}" -f $Local.Substring(0, 7)) }
     else { Escribir "ROLLBACK DID NOT START THE SERVER: check logs\server.log now" }
