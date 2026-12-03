@@ -343,3 +343,55 @@ async def antiguedad(kw: Kw, tipo: str = "cobrar", tercero: str = "", compania: 
     return {"reporte": nombre, "al_dia": hoy.isoformat(), "compania": compania or "todas las permitidas",
             "nota": "Saldo pendiente actual por fecha de vencimiento (días vencidos al día de hoy).",
             "terceros_con_saldo": len(filas), "terceros": filas[: max(1, min(int(limite), 500))], "totales": totales}
+
+
+async def saldo_agrupado(kw: Kw, modelo: str, dominio: list, cuenta: str = "", desde: str = "", hasta: str = "",
+                         compania: str = "", incluir_borradores: bool = False, campos: list[str] | None = None,
+                         agrupar_por: list[str] | None = None, limite: int = 500) -> dict:
+    """One read_group call (plus one for the opening balance when `desde` is given)."""
+    groupby = list(agrupar_por or ["company_id"])
+    fields = [f if ":" in f else f"{f}:sum" for f in (campos or ["debit:sum", "credit:sum", "balance:sum"])]
+    domain = list(dominio)
+    if modelo == "account.move.line":
+        domain += base_domain(compania, incluir_borradores)
+        if cuenta:
+            domain.append(("account_id", "in", filtrar_cuentas(await cuentas(kw), cuenta)))
+    elif compania:
+        domain.append(("company_id", "ilike", compania))
+    d1 = _fecha(desde, "desde") if desde else None
+    d2 = _fecha(hasta, "hasta") if hasta else None
+    periodo = list(domain)
+    if d1:
+        periodo.append(("date", ">=", d1.isoformat()))
+    if d2:
+        periodo.append(("date", "<=", d2.isoformat()))
+
+    def key(row: dict) -> tuple:
+        return tuple(tuple(row[g]) if isinstance(row.get(g), list) else row.get(g) for g in groupby)
+
+    async def grupos(dom: list) -> list[dict]:
+        rows = await kw(modelo, "read_group", [dom, fields, groupby], {"lazy": False, "limit": max(1, min(int(limite), 2000))})
+        return [{k: (_r(v) if isinstance(v, float) else v) for k, v in r.items() if k != "__domain"} for r in rows]
+
+    filas = await grupos(periodo)
+    out: dict = {"modelo": modelo, "agrupado_por": groupby, "desde": d1.isoformat() if d1 else "(inicio)",
+                 "hasta": d2.isoformat() if d2 else "(hoy)", "grupos": filas}
+    # Opening balance per group, so "saldo_final" is the accumulated balance at `hasta`.
+    if modelo == "account.move.line" and d1 and "balance:sum" in fields:
+        previos = {key(r): r.get("balance", 0.0) for r in await grupos(domain + [("date", "<", d1.isoformat())])}
+        vistos = set()
+        for r in filas:
+            k = key(r)
+            vistos.add(k)
+            r["saldo_inicial"] = _r(previos.get(k, 0.0))
+            r["saldo_final"] = _r(r["saldo_inicial"] + (r.get("balance") or 0.0))
+        for k, saldo in previos.items():  # groups with an opening balance but no movements in the period
+            if k not in vistos and _r(saldo):
+                filas.append({**{g: (list(v) if isinstance(v, tuple) else v) for g, v in zip(groupby, k)},
+                              "__count": 0, "saldo_inicial": _r(saldo), "saldo_final": _r(saldo)})
+        out["nota"] = ("debit/credit/balance = movimientos del periodo; saldo_final = saldo acumulado a 'hasta' "
+                       "(incluye todo el historial; para cuentas de resultados usa balanza_comprobacion).")
+    numeric = [f.split(":")[0] for f in fields] + (["saldo_inicial", "saldo_final"] if "nota" in out else [])
+    out["totales"] = {f: _r(sum((r.get(f) or 0.0) for r in filas if isinstance(r.get(f, 0.0), (int, float))))
+                      for f in numeric}
+    return out

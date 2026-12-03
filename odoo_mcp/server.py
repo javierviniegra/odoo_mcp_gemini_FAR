@@ -314,6 +314,35 @@ async def antiguedad_saldos(tipo: str = "cobrar", tercero: str = "", compania: s
 
 
 @mcp.tool(annotations=RO)
+async def obtener_saldo_agrupado(
+    modelo: str = "account.move.line",
+    dominio: str = "[]",
+    campos: list[str] | None = None,
+    groupby: list[str] | None = None,
+    cuenta: str = "",
+    desde: str = "",
+    hasta: str = "",
+    compania: str = "",
+    incluir_borradores: bool = False,
+    limite: int = 500,
+) -> dict:
+    """Saldos y movimientos agrupados en una sola consulta (read_group de Odoo), sin paginar apuntes.
+    Por defecto suma debit, credit y balance de account.move.line publicados, agrupados por compañía/sucursal.
+    modelo: por defecto account.move.line (sirve cualquier modelo permitido).
+    dominio: filtros extra en JSON de Odoo, p. ej. [["journal_id.code","=","BNK1"]].
+    campos: por defecto ["debit:sum","credit:sum","balance:sum"].
+    groupby: por defecto ["company_id"]; también ["company_id","account_id"], ["date:month"], ["partner_id"].
+      Para analítica usa modelo account.analytic.line con campos ["amount:sum"].
+    cuenta: prefijo de código o parte del nombre (p. ej. "102" bancos, "401" ingresos).
+    desde/hasta AAAA-MM-DD. Con 'desde' también devuelve saldo_inicial y saldo_final (acumulado a 'hasta')
+    por grupo; sin 'desde' el balance ya es el acumulado desde el inicio.
+    Solo asientos publicados salvo incluir_borradores=true."""
+    _check_model(modelo)
+    return await _acc(acc.saldo_agrupado, modelo, _parse_domain(dominio), cuenta, desde, hasta, compania,
+                      incluir_borradores, campos, groupby, limite)
+
+
+@mcp.tool(annotations=RO)
 async def ver_asiento(asiento: str) -> dict:
     """Detalle de un asiento contable o factura: encabezado y todos sus apuntes (cuenta, tercero, concepto,
     cargo, abono, impuestos, analítica). asiento: id numérico o número/nombre (p. ej. "INV/2026/00012",

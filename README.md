@@ -32,6 +32,7 @@ Names and descriptions are in Spanish on purpose: they are what Gemini reads and
 | `auxiliar_cuenta` | read | General ledger of an account (or code prefix) with running balance |
 | `estado_resultados` / `balance_general` | read | Profit and loss for a period / balance sheet at a date |
 | `antiguedad_saldos` | read | Receivables or payables aging by partner (not due, 1-30, 31-60, 61-90, 90+) |
+| `obtener_saldo_agrupado` | read | Debits, credits and accumulated balance of any account grouped by company/branch (or any field) in one `read_group` call |
 | `ver_asiento` | read | One journal entry or invoice with all its journal items |
 | `modificar_tarea` | write | Change a task's stage, deadline, assignees, priority, tags or name |
 | `actualizar_registro` | write | Change any field of a record in the writable models (validated) |

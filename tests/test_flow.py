@@ -400,6 +400,15 @@ async def main():
             g = await call("agrupar_registros", {"modelo": "account.move.line", "agrupar_por": ["account_id"],
                                                  "sumar": ["balance"], "dominio": '[["parent_state","=","posted"]]'})
             assert {tuple(x["account_id"]): x["balance"] for x in g}[(2, "102.01 Bancos")] == 1500, g
+            sg = await call("obtener_saldo_agrupado", {"cuenta": "102", "desde": "2026-01-01", "hasta": "2026-12-31"})
+            assert sg["agrupado_por"] == ["company_id"] and len(sg["grupos"]) == 1, sg
+            assert sg["grupos"][0]["company_id"] == "Fonda Demo" and sg["grupos"][0]["saldo_inicial"] == 1500, sg
+            assert sg["grupos"][0]["saldo_final"] == 1500 and sg["totales"]["saldo_final"] == 1500, sg
+            sg = await call("obtener_saldo_agrupado", {"cuenta": "105", "hasta": "2026-12-31"})
+            assert sg["grupos"][0]["debit"] == 800 and sg["grupos"][0]["balance"] == 300, sg
+            sg = await call("obtener_saldo_agrupado", {"groupby": ["account_id"], "incluir_borradores": True,
+                                                       "desde": "2026-03-01", "hasta": "2026-03-31"})
+            assert {tuple(g["account_id"]): g["debit"] for g in sg["grupos"] if g["__count"]}[(4, "601.01 Gastos generales")] == 50, sg
             for modelo in ("account.account", "account.journal", "account.analytic.line", "account.payment",
                            "account.partial.reconcile", "account.tax"):
                 r = await s.call_tool("contar_registros", {"modelo": modelo})
